@@ -9,10 +9,14 @@ on:
       - '.github/workflows/android.yml'
 permissions:
   contents: read
+# Avoid simultaneous downloads when multiple updates trigger builds.
+concurrency:
+  group: economora-android-${{ github.ref }}
+  cancel-in-progress: false
 jobs:
   build-test-apk:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -84,7 +88,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.11.1'
-          cache-disabled: true
+          cache-disabled: false
       - name: Install Android SDK
         shell: bash
         run: |
@@ -102,7 +106,27 @@ jobs:
         run: |
           set -euo pipefail
           cd "$ECONOMORA_PROJECT"
-          gradle --no-daemon :app:assembleDebug
+          log="$RUNNER_TEMP/economora-gradle.log"
+          # Dependency caches persist between builds; never cache build/config outputs.
+          build() {
+            gradle --no-daemon --max-workers=2 --no-build-cache --no-configuration-cache :app:assembleDebug 2>&1 | tee "$log"
+          }
+          if build; then
+            echo "APK build succeeded."
+          elif grep -Eiq '429[^[:alnum:]]*(Too Many Requests|\(Too Many Requests\))|status code 429|HTTP[^[:alnum:]]+429' "$log"; then
+            # Give the shared repository time to recover. Never loop indefinitely.
+            echo "::warning::Maven Central rate limited the runner (HTTP 429). Waiting 180 seconds for one retry."
+            sleep 180
+            if build; then
+              echo "APK build succeeded on retry."
+            else
+              echo "::error::Build still failed after the single delayed retry. Check the latest error; if it is HTTP 429, wait before manually starting another run."
+              exit 1
+            fi
+          else
+            echo "::error::Build failed for a reason other than HTTP 429. See Gradle output above."
+            exit 1
+          fi
       - name: Inspect signature and prepare artifact
         shell: bash
         run: |
