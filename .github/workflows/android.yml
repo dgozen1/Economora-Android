@@ -49,6 +49,27 @@ jobs:
           print('Game version:', '.'.join(map(str,version(target))))
           PY
           echo "ECONOMORA_PROJECT=$project" >> "$GITHUB_ENV"
+      - name: Configure Google Cloud Maven Central mirror
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - "$ECONOMORA_PROJECT/settings.gradle" <<'PY'
+          import pathlib, re, sys
+          p = pathlib.Path(sys.argv[1])
+          s = p.read_text(encoding='utf-8')
+          # Both plugin and app dependencies must use the Google-hosted Central mirror.
+          s, replaced = re.subn(r'(?m)^(\s*)mavenCentral\(\)\s*$', r'\1maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") }', s)
+          if replaced != 2:
+              raise SystemExit("Unexpected Android repository configuration; expected exactly two mavenCentral() declarations.")
+          # This project uses only the Google-hosted Android and Google Services plugins.
+          # Remove the plugin portal to avoid its direct redirect to Maven Central.
+          s, removed = re.subn(r'(?m)^\s*gradlePluginPortal\(\)\s*\n', '\n', s)
+          if removed != 1:
+              raise SystemExit("Unexpected Gradle plugin repository configuration.")
+          p.write_text(s, encoding='utf-8')
+          print("Google Cloud Maven Central mirror: configured for both repository blocks.")
+          print("Google Android repository: retained.")
+          PY
       - name: Configure optional Firebase and stable test signing
         shell: bash
         env:
@@ -106,27 +127,8 @@ jobs:
         run: |
           set -euo pipefail
           cd "$ECONOMORA_PROJECT"
-          log="$RUNNER_TEMP/economora-gradle.log"
-          # Dependency caches persist between builds; never cache build/config outputs.
-          build() {
-            gradle --no-daemon --max-workers=2 --no-build-cache --no-configuration-cache :app:assembleDebug 2>&1 | tee "$log"
-          }
-          if build; then
-            echo "APK build succeeded."
-          elif grep -Eiq '429[^[:alnum:]]*(Too Many Requests|\(Too Many Requests\))|status code 429|HTTP[^[:alnum:]]+429' "$log"; then
-            # Give the shared repository time to recover. Never loop indefinitely.
-            echo "::warning::Maven Central rate limited the runner (HTTP 429). Waiting 180 seconds for one retry."
-            sleep 180
-            if build; then
-              echo "APK build succeeded on retry."
-            else
-              echo "::error::Build still failed after the single delayed retry. Check the latest error; if it is HTTP 429, wait before manually starting another run."
-              exit 1
-            fi
-          else
-            echo "::error::Build failed for a reason other than HTTP 429. See Gradle output above."
-            exit 1
-          fi
+          # Dependency cache stays enabled; do not repeatedly retry rate-limited endpoints.
+          gradle --no-daemon --max-workers=2 --no-build-cache --no-configuration-cache :app:assembleDebug
       - name: Inspect signature and prepare artifact
         shell: bash
         run: |
