@@ -17,6 +17,10 @@ jobs:
   build-test-apk:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
+    # Public fingerprints of the existing Economora test certificate in Firebase.
+    env:
+      EXPECTED_SIGNING_SHA1: c6667856add2138a5a7d450a475ed873cb9993ca
+      EXPECTED_SIGNING_SHA256: 1804ec68c499807a7a95a3a81b151aa917bf7fdc3b45ad166b596de564b5c633
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -70,29 +74,64 @@ jobs:
           print("Google Cloud Maven Central mirror: configured for both repository blocks.")
           print("Google Android repository: retained.")
           PY
-      - name: Configure optional Firebase and stable test signing
+      - name: Configure Firebase and verify Economora test signing
         shell: bash
         env:
           FIREBASE_CONFIG: ${{ secrets.FIREBASE_GOOGLE_SERVICES_JSON }}
           DEBUG_KEYSTORE_B64: ${{ secrets.ECONOMORA_TEST_KEYSTORE_BASE64 }}
         run: |
           set -euo pipefail
-          if [ -n "$DEBUG_KEYSTORE_B64" ]; then
-            mkdir -p "$HOME/.android"
-            printf '%s' "$DEBUG_KEYSTORE_B64" | base64 --decode > "$HOME/.android/debug.keystore"
-            chmod 600 "$HOME/.android/debug.keystore"
-            keytool -list -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey >/dev/null
-            echo "Stable test signing configured."
-          else
-            echo "::warning::No stable test signing key. Backup existing game before installing this test APK."
+          if [ -z "$DEBUG_KEYSTORE_B64" ]; then
+            echo "::error::Missing ECONOMORA_TEST_KEYSTORE_BASE64. Add the existing Economora Test keystore to GitHub Secrets."
+            exit 1
           fi
-          if [ -n "$FIREBASE_CONFIG" ]; then
-            if [ -z "$DEBUG_KEYSTORE_B64" ]; then
-              echo "::error::Set ECONOMORA_TEST_KEYSTORE_BASE64 before enabling Firebase Google sign-in."
-              exit 1
-            fi
-            printf '%s' "$FIREBASE_CONFIG" > "$ECONOMORA_PROJECT/app/google-services.json"
-            python3 - "$ECONOMORA_PROJECT/app/google-services.json" <<'PY'
+          if [ -z "$FIREBASE_CONFIG" ]; then
+            echo "::error::Missing FIREBASE_GOOGLE_SERVICES_JSON."
+            exit 1
+          fi
+          install -d -m 700 "$RUNNER_TEMP/economora-signing"
+          KEYSTORE="$RUNNER_TEMP/economora-signing/economora-test.keystore"
+          umask 077
+          printf '%s' "$DEBUG_KEYSTORE_B64" | base64 --decode > "$KEYSTORE"
+          # Read the exact certificate belonging to the key we will use.
+          keytool -exportcert -keystore "$KEYSTORE" -storetype JKS -storepass android -alias androiddebugkey -file "$RUNNER_TEMP/economora-signing/test-cert.der"
+          SHA1="$(sha1sum "$RUNNER_TEMP/economora-signing/test-cert.der" | cut -d' ' -f1)"
+          SHA256="$(sha256sum "$RUNNER_TEMP/economora-signing/test-cert.der" | cut -d' ' -f1)"
+          echo "Keystore SHA-1: $SHA1"
+          echo "Keystore SHA-256: $SHA256"
+          if [[ "$SHA1" != "$EXPECTED_SIGNING_SHA1" || "$SHA256" != "$EXPECTED_SIGNING_SHA256" ]]; then
+            echo "::error::The GitHub keystore secret does not contain the Economora Test certificate registered in Firebase. Replace the secret with the original economora-test.keystore (Base64); do not generate a new key."
+            exit 1
+          fi
+          echo "Economora Test certificate matches Firebase."
+          echo "ECONOMORA_TEST_KEYSTORE_PATH=$KEYSTORE" >> "$GITHUB_ENV"
+          # Explicitly configure the extracted app's debug signing. Do not use
+          # Gradle's default debug.keystore path or an implicit runner certificate.
+          python3 - "$ECONOMORA_PROJECT/app/build.gradle" <<'PY'
+          import pathlib, sys
+          p = pathlib.Path(sys.argv[1])
+          s = p.read_text(encoding='utf-8')
+          anchor = 'android {\n'
+          if s.count(anchor) != 1 or s.count('        debug {\n') != 1:
+              raise SystemExit('Unexpected Android Gradle structure.')
+          s = s.replace(anchor, """android {
+              signingConfigs {
+                  debug {
+                      storeFile file(System.getenv('ECONOMORA_TEST_KEYSTORE_PATH'))
+                      storeType 'JKS'
+                      storePassword 'android'
+                      keyAlias 'androiddebugkey'
+                      keyPassword 'android'
+                  }
+              }
+          """, 1)
+          s = s.replace('    buildTypes {\n        debug {\n', '    buildTypes {\n        debug {\n            signingConfig signingConfigs.debug\n', 1)
+          if 'signingConfig signingConfigs.debug' not in s:
+              raise SystemExit('Could not explicitly enable the Economora Test key.')
+          p.write_text(s, encoding='utf-8')
+          PY
+          printf '%s' "$FIREBASE_CONFIG" > "$ECONOMORA_PROJECT/app/google-services.json"
+          python3 - "$ECONOMORA_PROJECT/app/google-services.json" <<'PY'
           import json, sys
           with open(sys.argv[1], encoding='utf-8') as f:
               cfg = json.load(f)
@@ -102,10 +141,7 @@ jobs:
           if not any(o.get('client_type') == 3 and o.get('client_id') for client in clients for o in client.get('oauth_client', [])):
               raise SystemExit('Firebase OAuth web client missing; enable Google sign-in and download updated google-services.json')
           PY
-            echo "Firebase configuration supplied (Google sign-in enabled in build)."
-          else
-            echo "Guest build; Firebase configuration not supplied."
-          fi
+          echo "Firebase configuration supplied (Google sign-in enabled in build)."
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.11.1'
@@ -136,8 +172,15 @@ jobs:
           APK="$ECONOMORA_PROJECT/app/build/outputs/apk/debug/app-debug.apk"
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
           version="$(python3 -c 'import re,sys;print(re.search(r"<title>Economora V([0-9.]+)</title>",open(sys.argv[1],encoding="utf-8").read()).group(1))' "$ECONOMORA_PROJECT/index.html")"
-          cp "$APK" "Economora_V${version}_test.apk"
           "$SDK_ROOT/build-tools/35.0.0/apksigner" verify --print-certs "$APK" | tee Economora_Signing_Fingerprint.txt
+          APK_SHA1="$(sed -n 's/^Signer #1 certificate SHA-1 digest: //p' Economora_Signing_Fingerprint.txt)"
+          APK_SHA256="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' Economora_Signing_Fingerprint.txt)"
+          if [[ "$APK_SHA1" != "$EXPECTED_SIGNING_SHA1" || "$APK_SHA256" != "$EXPECTED_SIGNING_SHA256" ]]; then
+            echo "::error::APK signature does not match the Firebase-registered certificate. APK will not be uploaded."
+            exit 1
+          fi
+          echo "APK signature verified: Economora Test (Firebase match)."
+          cp "$APK" "Economora_V${version}_test.apk"
           echo "APK_FILE=Economora_V${version}_test.apk" >> "$GITHUB_ENV"
           echo "APK_VERSION=$version" >> "$GITHUB_ENV"
       - uses: actions/upload-artifact@v4
