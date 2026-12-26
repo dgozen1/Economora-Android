@@ -5,7 +5,7 @@ on:
     branches: [main]
     paths:
       - 'index.html'
-      - 'Economora_Android_V0.40.0.zip'
+      - 'Economora_Android_V0.41.0.zip'
       - '.github/workflows/android.yml'
 permissions:
   contents: read
@@ -31,7 +31,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          unzip -q Economora_Android_V0.40.0.zip -d "$RUNNER_TEMP/economora"
+          unzip -q Economora_Android_V0.41.0.zip -d "$RUNNER_TEMP/economora"
           project="$RUNNER_TEMP/economora/Economora_Android"
           python3 - "$project" <<'PY'
           import pathlib, re, shutil, sys
@@ -160,6 +160,8 @@ jobs:
           "$SDKMANAGER" "platforms;android-36" "build-tools;35.0.0"
       - name: Build test APK
         shell: bash
+        env:
+          ECONOMORA_ADMOB_APP_ID: ${{ secrets.ECONOMORA_ADMOB_APP_ID }}
         run: |
           set -euo pipefail
           cd "$ECONOMORA_PROJECT"
