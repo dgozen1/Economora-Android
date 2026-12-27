@@ -20,19 +20,19 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - name: Extract Economora V0.42.0
+      - name: Extract Economora V0.42.1
         shell: bash
         run: |
           set -euo pipefail
-          unzip -q Economora_Android_V0.42.0.zip -d "$RUNNER_TEMP/economora-play"
+          unzip -q Economora_Android_V0.42.1.zip -d "$RUNNER_TEMP/economora-play"
           project="$RUNNER_TEMP/economora-play/Economora_Android"
           python3 - "$project" <<'PY'
           import pathlib, re, sys
           project = pathlib.Path(sys.argv[1])
           title = re.search(r'<title>Economora V([0-9.]+)</title>', (project/'index.html').read_text(encoding='utf-8'))
-          if not title or title.group(1) != '0.42.0':
-              raise SystemExit('Expected the unchanged Economora V0.42.0 Android package.')
-          print('Game version: 0.42.0; versionCode: 42000')
+          if not title or title.group(1) != '0.42.1':
+              raise SystemExit('Expected the unchanged Economora V0.42.1 Android package.')
+          print('Game version: 0.42.1; versionCode: 42001')
           PY
           echo "ECONOMORA_PROJECT=$project" >> "$GITHUB_ENV"
       - name: Configure Google Cloud Maven Central mirror
@@ -155,13 +155,13 @@ jobs:
             echo "::error::AAB signature does not match the configured upload certificate."
             exit 1
           fi
-          cp "$AAB" Economora_V0.42.0_play.aab
+          cp "$AAB" Economora_V0.42.1_play.aab
           echo "Verified Google Play upload certificate (SHA-256): $actual"
       - uses: actions/upload-artifact@v4
         with:
-          name: Economora_V0.42.0_Play_AAB
+          name: Economora_V0.42.1_Play_AAB
           path: |
-            Economora_V0.42.0_play.aab
+            Economora_V0.42.1_play.aab
             Economora_Play_Upload_Certificate.txt
           if-no-files-found: error
       - name: Remove transient signing and Firebase files
