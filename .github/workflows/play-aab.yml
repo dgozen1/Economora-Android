@@ -1,0 +1,172 @@
+name: Economora Google Play AAB
+
+# Deliberately manual: uploading ordinary game updates still builds only the test APK.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency:
+  group: economora-android-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-play-aab:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Extract Economora V0.42.2
+        shell: bash
+        run: |
+          set -euo pipefail
+          unzip -q Economora_Android_V0.42.2.zip -d "$RUNNER_TEMP/economora-play"
+          project="$RUNNER_TEMP/economora-play/Economora_Android"
+          python3 - "$project" <<'PY'
+          import pathlib, re, sys
+          project = pathlib.Path(sys.argv[1])
+          title = re.search(r'<title>Economora V([0-9.]+)</title>', (project/'index.html').read_text(encoding='utf-8'))
+          if not title or title.group(1) != '0.42.2':
+              raise SystemExit('Expected the unchanged Economora V0.42.2 Android package.')
+          print('Game version: 0.42.2; versionCode: 42002')
+          PY
+          echo "ECONOMORA_PROJECT=$project" >> "$GITHUB_ENV"
+      - name: Configure Google Cloud Maven Central mirror
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - "$ECONOMORA_PROJECT/settings.gradle" <<'PY'
+          import pathlib, re, sys
+          p = pathlib.Path(sys.argv[1])
+          s = p.read_text(encoding='utf-8')
+          s, replaced = re.subn(r'(?m)^(\s*)mavenCentral\(\)\s*$', r'\1maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") }', s)
+          if replaced != 2:
+              raise SystemExit('Unexpected Maven repository configuration.')
+          s, removed = re.subn(r'(?m)^\s*gradlePluginPortal\(\)\s*\n', '\n', s)
+          if removed != 1:
+              raise SystemExit('Unexpected plugin repository configuration.')
+          p.write_text(s, encoding='utf-8')
+          PY
+      - name: Configure Firebase
+        shell: bash
+        env:
+          FIREBASE_CONFIG: ${{ secrets.FIREBASE_GOOGLE_SERVICES_JSON }}
+        run: |
+          set -euo pipefail
+          if [ -z "$FIREBASE_CONFIG" ]; then
+            echo "::error::Missing FIREBASE_GOOGLE_SERVICES_JSON."
+            exit 1
+          fi
+          umask 077
+          printf '%s' "$FIREBASE_CONFIG" > "$ECONOMORA_PROJECT/app/google-services.json"
+          python3 - "$ECONOMORA_PROJECT/app/google-services.json" <<'PY'
+          import json, sys
+          with open(sys.argv[1], encoding='utf-8') as f:
+              cfg = json.load(f)
+          clients = [c for c in cfg.get('client', []) if c.get('client_info', {}).get('android_client_info', {}).get('package_name') == 'com.economora.game']
+          if not clients:
+              raise SystemExit('Firebase config must match com.economora.game.')
+          if not any(o.get('client_type') == 3 and o.get('client_id') for c in clients for o in c.get('oauth_client', [])):
+              raise SystemExit('Firebase Google sign-in web OAuth client missing.')
+          PY
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+          cache-disabled: false
+      - name: Install Android SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          test -n "$SDK_ROOT"
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          if ! [ -x "$SDKMANAGER" ]; then
+            SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager | sort | tail -1)"
+          fi
+          test -x "$SDKMANAGER"
+          "$SDKMANAGER" "platforms;android-36" "build-tools;35.0.0"
+      - name: Build and sign Google Play release AAB
+        shell: bash
+        env:
+          UPLOAD_KEYSTORE_B64: ${{ secrets.ECONOMORA_PLAY_UPLOAD_KEYSTORE_BASE64 }}
+          ECONOMORA_UPLOAD_PASSWORD: ${{ secrets.ECONOMORA_PLAY_UPLOAD_PASSWORD }}
+          # No advertising SDK in the initial billing-only internal test.
+          ECONOMORA_ADMOB_APP_ID: ''
+          ECONOMORA_ADMOB_TEST_DEVICE_IDS: ''
+        run: |
+          set -euo pipefail
+          if [ -z "$UPLOAD_KEYSTORE_B64" ] || [ -z "$ECONOMORA_UPLOAD_PASSWORD" ]; then
+            echo "::error::Missing Economora Google Play upload key or password secrets. Do not use the debug test keystore."
+            exit 1
+          fi
+          umask 077
+          install -d -m 700 "$RUNNER_TEMP/economora-play-signing"
+          export ECONOMORA_UPLOAD_KEYSTORE_PATH="$RUNNER_TEMP/economora-play-signing/upload.p12"
+          printf '%s' "$UPLOAD_KEYSTORE_B64" | base64 --decode > "$ECONOMORA_UPLOAD_KEYSTORE_PATH"
+          keytool -exportcert -keystore "$ECONOMORA_UPLOAD_KEYSTORE_PATH" -storetype PKCS12 -storepass:env ECONOMORA_UPLOAD_PASSWORD -alias economora-upload -file "$RUNNER_TEMP/economora-play-signing/upload.der"
+          # Guard against accidentally reusing the existing debug certificate.
+          sha="$(sha256sum "$RUNNER_TEMP/economora-play-signing/upload.der" | cut -d' ' -f1)"
+          if [[ "$sha" == "1804ec68c499807a7a95a3a81b151aa917bf7fdc3b45ad166b596de564b5c633" ]]; then
+            echo "::error::The Play upload key must be separate from the Economora test key."
+            exit 1
+          fi
+          python3 - "$ECONOMORA_PROJECT/app/build.gradle" <<'PY'
+          import pathlib, sys
+          p = pathlib.Path(sys.argv[1])
+          s = p.read_text(encoding='utf-8')
+          anchor = 'android {\n'
+          release = '        release {\n'
+          if s.count(anchor) != 1 or s.count(release) != 1:
+              raise SystemExit('Unexpected Gradle build configuration.')
+          s = s.replace(release, release + '            signingConfig signingConfigs.release\n', 1)
+          s = s.replace(anchor, """android {
+              signingConfigs {
+                  release {
+                      storeFile file(System.getenv('ECONOMORA_UPLOAD_KEYSTORE_PATH'))
+                      storeType 'PKCS12'
+                      storePassword System.getenv('ECONOMORA_UPLOAD_PASSWORD')
+                      keyAlias 'economora-upload'
+                      keyPassword System.getenv('ECONOMORA_UPLOAD_PASSWORD')
+                  }
+              }
+          """, 1)
+          p.write_text(s, encoding='utf-8')
+          PY
+          # Avoid a repeated download loop if a dependency server rate-limits this run.
+          cd "$ECONOMORA_PROJECT"
+          gradle --no-daemon --max-workers=2 --no-build-cache --no-configuration-cache :app:bundleRelease
+      - name: Verify AAB and prepare downloadable artifact
+        shell: bash
+        run: |
+          set -euo pipefail
+          AAB="$ECONOMORA_PROJECT/app/build/outputs/bundle/release/app-release.aab"
+          test -s "$AAB"
+          export LC_ALL=C
+          jarsigner -verify "$AAB" | tee /tmp/economora-aab-verification.txt
+          grep -F 'jar verified.' /tmp/economora-aab-verification.txt
+          keytool -printcert -jarfile "$AAB" > Economora_Play_Upload_Certificate.txt
+          expected="$(sha256sum "$RUNNER_TEMP/economora-play-signing/upload.der" | cut -d' ' -f1)"
+          actual="$(awk '/SHA256:/{gsub(/:/,"",$2); print tolower($2); exit}' Economora_Play_Upload_Certificate.txt)"
+          if [[ "$expected" != "$actual" ]]; then
+            echo "::error::AAB signature does not match the configured upload certificate."
+            exit 1
+          fi
+          cp "$AAB" Economora_V0.42.2_play.aab
+          echo "Verified Google Play upload certificate (SHA-256): $actual"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Economora_V0.42.2_Play_AAB
+          path: |
+            Economora_V0.42.2_play.aab
+            Economora_Play_Upload_Certificate.txt
+          if-no-files-found: error
+      - name: Remove transient signing and Firebase files
+        if: always()
+        shell: bash
+        run: |
+          rm -rf "$RUNNER_TEMP/economora-play-signing"
+          rm -f "$RUNNER_TEMP/economora-play/Economora_Android/app/google-services.json"
