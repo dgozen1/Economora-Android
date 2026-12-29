@@ -20,19 +20,19 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - name: Extract Economora V0.42.2
+      - name: Extract Economora V0.42.3
         shell: bash
         run: |
           set -euo pipefail
-          unzip -q Economora_Android_V0.42.2.zip -d "$RUNNER_TEMP/economora-play"
+          unzip -q Economora_Android_V0.42.3.zip -d "$RUNNER_TEMP/economora-play"
           project="$RUNNER_TEMP/economora-play/Economora_Android"
           python3 - "$project" <<'PY'
           import pathlib, re, sys
           project = pathlib.Path(sys.argv[1])
           title = re.search(r'<title>Economora V([0-9.]+)</title>', (project/'index.html').read_text(encoding='utf-8'))
-          if not title or title.group(1) != '0.42.2':
-              raise SystemExit('Expected the unchanged Economora V0.42.2 Android package.')
-          print('Game version: 0.42.2; versionCode: 42002')
+          if not title or title.group(1) != '0.42.3':
+              raise SystemExit('Expected the unchanged Economora V0.42.3 Android package.')
+          print('Game version: 0.42.3; versionCode: 42003')
           PY
           echo "ECONOMORA_PROJECT=$project" >> "$GITHUB_ENV"
       - name: Configure Google Cloud Maven Central mirror
@@ -75,7 +75,7 @@ jobs:
           PY
       - uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.11.1'
+          gradle-version: '8.13'
           cache-disabled: false
       - name: Install Android SDK
         shell: bash
@@ -94,13 +94,18 @@ jobs:
         env:
           UPLOAD_KEYSTORE_B64: ${{ secrets.ECONOMORA_PLAY_UPLOAD_KEYSTORE_BASE64 }}
           ECONOMORA_UPLOAD_PASSWORD: ${{ secrets.ECONOMORA_PLAY_UPLOAD_PASSWORD }}
-          # No advertising SDK in the initial billing-only internal test.
-          ECONOMORA_ADMOB_APP_ID: ''
-          ECONOMORA_ADMOB_TEST_DEVICE_IDS: ''
+          # AdMob console: version 0.42.3 must remain in app-level test mode.
+          ECONOMORA_ADMOB_APP_ID: ${{ secrets.ECONOMORA_ADMOB_APP_ID }}
+          ECONOMORA_ADMOB_TEST_BUILD: 'true'
+          ECONOMORA_ADMOB_TEST_DEVICE_IDS: ${{ secrets.ECONOMORA_ADMOB_TEST_DEVICE_IDS }}
         run: |
           set -euo pipefail
           if [ -z "$UPLOAD_KEYSTORE_B64" ] || [ -z "$ECONOMORA_UPLOAD_PASSWORD" ]; then
             echo "::error::Missing Economora Google Play upload key or password secrets. Do not use the debug test keystore."
+            exit 1
+          fi
+          if [[ "$ECONOMORA_ADMOB_APP_ID" != "ca-app-pub-9128458131246189~3569154734" ]]; then
+            echo "::error::Missing or incorrect ECONOMORA_ADMOB_APP_ID. Configure the Economora AdMob app ID."
             exit 1
           fi
           umask 077
@@ -155,13 +160,13 @@ jobs:
             echo "::error::AAB signature does not match the configured upload certificate."
             exit 1
           fi
-          cp "$AAB" Economora_V0.42.2_play.aab
+          cp "$AAB" Economora_V0.42.3_play.aab
           echo "Verified Google Play upload certificate (SHA-256): $actual"
       - uses: actions/upload-artifact@v4
         with:
-          name: Economora_V0.42.2_Play_AAB
+          name: Economora_V0.42.3_Play_AAB
           path: |
-            Economora_V0.42.2_play.aab
+            Economora_V0.42.3_play.aab
             Economora_Play_Upload_Certificate.txt
           if-no-files-found: error
       - name: Remove transient signing and Firebase files
