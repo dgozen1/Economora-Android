@@ -20,19 +20,19 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - name: Extract Economora V0.42.3
+      - name: Extract Economora V0.42.4
         shell: bash
         run: |
           set -euo pipefail
-          unzip -q Economora_Android_V0.42.3.zip -d "$RUNNER_TEMP/economora-play"
+          unzip -q Economora_Android_V0.42.4.zip -d "$RUNNER_TEMP/economora-play"
           project="$RUNNER_TEMP/economora-play/Economora_Android"
           python3 - "$project" <<'PY'
           import pathlib, re, sys
           project = pathlib.Path(sys.argv[1])
           title = re.search(r'<title>Economora V([0-9.]+)</title>', (project/'index.html').read_text(encoding='utf-8'))
-          if not title or title.group(1) != '0.42.3':
-              raise SystemExit('Expected the unchanged Economora V0.42.3 Android package.')
-          print('Game version: 0.42.3; versionCode: 42003')
+          if not title or title.group(1) != '0.42.4':
+              raise SystemExit('Expected the unchanged Economora V0.42.4 Android package.')
+          print('Game version: 0.42.4; versionCode: 42004')
           PY
           echo "ECONOMORA_PROJECT=$project" >> "$GITHUB_ENV"
       - name: Configure Google Cloud Maven Central mirror
@@ -94,7 +94,7 @@ jobs:
         env:
           UPLOAD_KEYSTORE_B64: ${{ secrets.ECONOMORA_PLAY_UPLOAD_KEYSTORE_BASE64 }}
           ECONOMORA_UPLOAD_PASSWORD: ${{ secrets.ECONOMORA_PLAY_UPLOAD_PASSWORD }}
-          # AdMob console: version 0.42.3 must remain in app-level test mode.
+          # AdMob console: version 0.42.4 must remain in app-level test mode.
           ECONOMORA_ADMOB_APP_ID: ${{ secrets.ECONOMORA_ADMOB_APP_ID }}
           ECONOMORA_ADMOB_TEST_BUILD: 'true'
           ECONOMORA_ADMOB_TEST_DEVICE_IDS: ${{ secrets.ECONOMORA_ADMOB_TEST_DEVICE_IDS }}
@@ -160,13 +160,13 @@ jobs:
             echo "::error::AAB signature does not match the configured upload certificate."
             exit 1
           fi
-          cp "$AAB" Economora_V0.42.3_play.aab
+          cp "$AAB" Economora_V0.42.4_play.aab
           echo "Verified Google Play upload certificate (SHA-256): $actual"
       - uses: actions/upload-artifact@v4
         with:
-          name: Economora_V0.42.3_Play_AAB
+          name: Economora_V0.42.4_Play_AAB
           path: |
-            Economora_V0.42.3_play.aab
+            Economora_V0.42.4_play.aab
             Economora_Play_Upload_Certificate.txt
           if-no-files-found: error
       - name: Remove transient signing and Firebase files
